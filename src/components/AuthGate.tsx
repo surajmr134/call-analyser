@@ -81,14 +81,14 @@ export function AuthGate({
     };
   }, [onUser, pathname, router]);
 
-  if (!ready) return <main className="shell page"><p className="muted">Checking client access…</p></main>;
+  if (!ready) return <main className="wrap waiting"><p className="soft">Opening your room…</p></main>;
   if (!signedIn && pathname !== "/login") {
-    return <main className="shell page"><p className="muted">Checking client access…</p></main>;
+    return <main className="wrap waiting"><p className="soft">Opening your room…</p></main>;
   }
   if (message && pathname === "/login") {
     return (
       <>
-        <main className="shell page"><p className="error">{message}</p></main>
+        <p className="wrap error" style={{ paddingTop: 24, textAlign: "center" }}>{message}</p>
         {children}
       </>
     );

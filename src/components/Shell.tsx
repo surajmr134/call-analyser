@@ -3,62 +3,44 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useState } from "react";
+import { AccountMenu } from "./AccountMenu";
 import { AuthGate, type SessionUser } from "./AuthGate";
-import { SettingsDrawer } from "./SettingsDrawer";
+import { isInternal, UserContext } from "./user";
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const [open, setOpen] = useState(false);
   const [user, setUser] = useState<SessionUser | null>(null);
   const onUser = useCallback((next: SessionUser | null) => setUser(next), []);
 
   const links = [
-    { href: "/", label: "Syndicate" },
-    { href: "/audit", label: "Audit Call" },
-    { href: "/spar", label: "Sparring Room" },
-    { href: "/history", label: user?.role === "client" ? "Progress" : "My Progress" },
-    ...(user && user.role !== "client" ? [{ href: "/coach", label: "Coach Dashboard" }] : []),
-  ];
-
-  async function logout() {
-    await fetch("/api/auth/logout", { method: "POST" });
-    window.location.href = "/login";
-  }
+    { href: "/", label: "Practice" },
+    { href: "/audit", label: "Review" },
+    { href: "/history", label: "Progress" },
+    ...(isInternal(user) ? [{ href: "/coach", label: "Team" }] : []),
+  ].map((link) => (
+    <Link key={link.href} href={link.href} aria-current={pathname === link.href ? "page" : undefined}>
+      {link.label}
+    </Link>
+  ));
 
   return (
-    <>
-      <header className="topbar">
-        <div className="shell topbar-inner">
-          <Link href={user ? "/" : "/login"} className="brand">
-            <strong>HTSYNDICATE</strong>
-            <span>Suraj More · God of Sales</span>
-          </Link>
-          <nav className="nav">
-            {user
-              ? links.map((link) => (
-                  <Link key={link.href} href={link.href} className={pathname === link.href ? "active" : ""}>
-                    {link.label}
-                  </Link>
-                ))
-              : null}
-            {user ? (
-              <button className="ghost" type="button" onClick={() => setOpen(true)}>
-                Engine
-              </button>
-            ) : null}
-            {user ? (
-              <button className="ghost" type="button" onClick={() => void logout()}>
-                Sign out
-              </button>
-            ) : null}
-          </nav>
-        </div>
-      </header>
+    <UserContext.Provider value={user}>
+      {user ? (
+        <>
+          <header className="topbar">
+            <div className="wrap topbar-inner">
+              <Link href="/" className="brand">
+                <i aria-hidden="true" />
+                HTSyndicate
+              </Link>
+              <nav className="nav" aria-label="Main">{links}</nav>
+              <AccountMenu user={user} />
+            </div>
+          </header>
+          <nav className="tabbar" aria-label="Main">{links}</nav>
+        </>
+      ) : null}
       <AuthGate onUser={onUser}>{children}</AuthGate>
-      <footer className="shell footer-note">
-        C3 Certainty Selling · Control the Frame · Control the Questions · Control the Close
-      </footer>
-      {open ? <SettingsDrawer onClose={() => setOpen(false)} /> : null}
-    </>
+    </UserContext.Provider>
   );
 }

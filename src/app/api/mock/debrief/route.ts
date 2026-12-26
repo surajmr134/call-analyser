@@ -11,6 +11,7 @@ import { logPracticeEvent } from "@/lib/telemetry";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   const blocked = assertSameOrigin(request);
@@ -18,10 +19,10 @@ export async function POST(request: Request) {
   const user = await requirePortal(request);
   if (!isPortalUser(user)) return user;
   if (user.role !== "client" && user.role !== "admin" && user.role !== "coach" && user.role !== "team") {
-    return json({ error: "Sign in to finish the sparring call." }, 403);
+    return json({ error: "Sign in to finish the practice call." }, 403);
   }
   if (!(await allowRequest(`debrief:${user.clientId}`, 20, 60 * 60 * 1000))) {
-    return json({ error: "Debrief limit reached for this hour." }, 429);
+    return json({ error: "Review limit reached for this hour." }, 429);
   }
 
   const body = (await request.json().catch(() => null)) as { sessionId?: string } | null;
@@ -39,13 +40,13 @@ export async function POST(request: Request) {
     [sessionId, user.clientId],
   );
   const row = rows[0];
-  if (!row) return json({ error: "Sparring session not found." }, 404);
+  if (!row) return json({ error: "Practice call not found." }, 404);
 
   const state = JSON.parse(row.state_json) as MockState;
   const persona = getPersona(row.persona_id);
   const transcript = transcriptFromTurns(state.history);
   if (state.history.filter((item) => item.role === "rep").length < 1) {
-    return json({ error: "Take at least one turn before the debrief." }, 400);
+    return json({ error: "Say at least one line before you end the call." }, 400);
   }
 
   const result = await analyzeWithEngine({
@@ -54,6 +55,9 @@ export async function POST(request: Request) {
     niche: row.niche ?? "",
     prospectType: persona?.type ?? "auto",
   });
+  // The prospect said it on the call, so the review doesn't have to guess how it ended.
+  if (state.outcome === "yes" || state.outcome === "no") result.ending = state.outcome;
+  if (state.outcome === "think") result.ending = "open-loop";
   const durationMinutes = Math.max(
     0.2,
     Math.round(((Date.now() - new Date(row.created_at).getTime()) / 60000) * 10) / 10,
@@ -67,7 +71,7 @@ export async function POST(request: Request) {
     prospectType: result.prospectType,
     personaId: row.persona_id,
     difficulty: row.difficulty,
-    title: `Mock call — ${persona?.name ?? "Prospect"}`,
+    title: `Practice call with ${persona?.name ?? "Prospect"}`,
     transcript,
     result,
     durationMinutes,

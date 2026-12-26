@@ -9,6 +9,16 @@ export function sanitizeCoachText(input: string): string {
     .trim();
 }
 
+/** Prospect lines are ordinary speech, so only the script rule applies to them. */
+export function sanitizeProspectText(input: string): string {
+  return input
+    .replace(DEVANAGARI, "")
+    .replace(/^\s*(prospect|[A-Z][a-z]+)\s*:\s*/, "")
+    .replace(/\*[^*]*\*/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 export function sanitizeDeep<T>(value: T): T {
   if (typeof value === "string") return sanitizeCoachText(value) as T;
   if (Array.isArray(value)) return value.map((item) => sanitizeDeep(item)) as T;

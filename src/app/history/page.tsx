@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { AuditView } from "@/components/AuditView";
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { CallReviewView } from "@/components/CallReviewView";
+import { ScoreGraph } from "@/components/ScoreGraph";
 import type { AuditResult } from "@/lib/engine/types";
 
 type RecordItem = {
@@ -16,118 +18,104 @@ type RecordItem = {
 };
 
 type HistoryPayload = {
-  coach?: boolean;
   records: RecordItem[];
   average: number;
   recurring: Array<{ label: string; count: number }>;
-  viewer: { name: string; simulated: boolean };
 };
 
-export default function HistoryPage() {
+function dayOf(date: string): string {
+  return new Date(date).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+}
+
+export default function ProgressPage() {
   const [data, setData] = useState<HistoryPayload | null>(null);
   const [error, setError] = useState("");
   const [openId, setOpenId] = useState("");
 
-  async function load() {
+  const load = useCallback(async () => {
     const response = await fetch("/api/history");
     const payload = (await response.json()) as HistoryPayload & { error?: string };
-    if (!response.ok) throw new Error(payload.error || "Progress could not be loaded.");
+    if (!response.ok) throw new Error(payload.error || "Your calls didn't load. Refresh the page.");
     setData(payload);
-  }
+  }, []);
 
   useEffect(() => {
     load().catch((err: Error) => setError(err.message));
-  }, []);
+  }, [load]);
 
-  async function toggleStep(stepId: string, done: boolean) {
+  async function setStep(stepId: string, done: boolean) {
     const response = await fetch("/api/history", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ stepId, done }),
     });
     if (!response.ok) {
-      setError("That action step could not be updated.");
+      setError("That didn't save. Try again.");
       return;
     }
-    await load();
+    await load().catch((err: Error) => setError(err.message));
   }
 
   const open = data?.records.find((record) => record.id === openId);
 
+  if (open) {
+    return (
+      <main className="wrap page narrow stack-lg">
+        <div className="stack">
+          <button className="link" type="button" onClick={() => setOpenId("")}>Back to all calls</button>
+          <p className="soft">{open.title}, {dayOf(open.createdAt)}. Tick each fix once you&apos;ve practised it.</p>
+          {error ? <p className="error" role="alert">{error}</p> : null}
+        </div>
+        <CallReviewView result={open.result} steps={open.steps} onStep={(id, done) => void setStep(id, done)} />
+      </main>
+    );
+  }
+
+  const byDate = [...(data?.records ?? [])].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
   return (
-    <main className="shell page stack">
-      <div>
-        <p className="kicker">Module 03 · Progress</p>
-        <h1>Call record</h1>
-        <p className="lede">Score movement, recurring blind spots, and the drills still open from your last audits.</p>
-      </div>
-
-      {error ? <p className="error">{error}</p> : null}
-
-      {data ? (
+    <main className="wrap page narrow stack-lg">
+      <h1>Your progress</h1>
+      {error ? <p className="error" role="alert">{error}</p> : null}
+      {!data ? (error ? null : <p className="soft">Loading your calls…</p>) : data.records.length === 0 ? (
+        <div className="empty">
+          <h2>Your first score shows up here</h2>
+          <p className="soft">Finish one practice call and you&apos;ll see what to work on.</p>
+          <Link className="btn primary" href="/">Start a practice call</Link>
+        </div>
+      ) : (
         <>
-          <section className="grid-3">
-            <article className="card">
-              <p className="kicker">Calls on record</p>
-              <h2>{data.records.length}</h2>
-            </article>
-            <article className="card">
-              <p className="kicker">Average certainty</p>
-              <h2>{data.average}</h2>
-            </article>
-            <article className="card">
-              <p className="kicker">Recurring blind spot</p>
-              <h2>{data.recurring[0]?.label ?? "None yet"}</h2>
-            </article>
+          <section className="panel stack">
+            <dl className="figures">
+              <div><dt>Average score</dt><dd className="num">{data.average}</dd></div>
+              <div><dt>Calls</dt><dd className="num">{data.records.length}</dd></div>
+              <div><dt>Work on next</dt><dd>{data.recurring[0]?.label ?? "Nothing yet"}</dd></div>
+            </dl>
+            {byDate.length > 1 ? <ScoreGraph points={byDate.map((record) => ({ date: record.createdAt, score: record.score }))} /> : null}
           </section>
-
-          <section className="card stack">
-            {data.records.length === 0 ? <p className="muted">No calls yet. Audit a sample, or enter the sparring room.</p> : null}
-            {data.records.map((record) => (
-              <div className="history-item" key={record.id}>
-                <div>
-                  <strong>{record.title}</strong>
-                  <p className="muted">
-                    {record.kind} · {record.callType} · {new Date(record.createdAt).toLocaleString()}
-                  </p>
-                </div>
-                <div className="row">
-                  <strong>{record.score}</strong>
-                  <button className="ghost" type="button" onClick={() => setOpenId(record.id)}>
-                    Open review
-                  </button>
-                </div>
-              </div>
-            ))}
+          <section className="stack">
+            <h2>Your calls</h2>
+            <ul className="list">
+              {data.records.map((record) => {
+                const left = record.steps.filter((step) => !step.done).length;
+                return (
+                  <li key={record.id}>
+                    <button className="list-row" type="button" onClick={() => { setOpenId(record.id); window.scrollTo({ top: 0 }); }}>
+                      <div>
+                        <strong>{record.title}</strong>
+                        <p className="faint">
+                          {dayOf(record.createdAt)}, {record.callType} call{left ? `, ${left} ${left === 1 ? "fix" : "fixes"} to practise` : ", all fixes done"}
+                        </p>
+                      </div>
+                      <span className="pill num">{record.score}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           </section>
         </>
-      ) : (
-        <p className="muted">Loading progress…</p>
       )}
-
-      {open ? (
-        <section className="stack">
-          <div className="card stack">
-            <h3>Action steps</h3>
-            {open.steps.map((step) => (
-              <label key={step.id} style={{ textTransform: "none", letterSpacing: 0, flexDirection: "row", alignItems: "flex-start" }}>
-                <input
-                  type="checkbox"
-                  checked={step.done}
-                  onChange={(event) => void toggleStep(step.id, event.target.checked)}
-                  style={{ width: 18, marginTop: 4 }}
-                />
-                <span>
-                  <strong>{step.title}</strong>
-                  <br />
-                  {step.detail}
-                </span>
-              </label>
-            ))}
-          </div>
-          <AuditView result={open.result} />
-        </section>
-      ) : null}
     </main>
   );
 }

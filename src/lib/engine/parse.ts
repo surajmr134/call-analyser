@@ -1,4 +1,4 @@
-import type { Turn } from "./types";
+import type { Turn } from "./types.ts";
 
 const REP_LABEL =
   /^(rep|setter|closer|coach|agent|sales|me|suraj|advisor|consultant)\b/i;

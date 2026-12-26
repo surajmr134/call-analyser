@@ -2,15 +2,22 @@
 
 Client-facing call audit and live mock call simulator for HTSyndicate, founded by Suraj More.
 
-## Rooms
+## Pages
 
-- `/audit` — paste or upload a transcript and receive a C3 call review
-- `/spar` — live voice or text sparring, then a God of Sales debrief
-- `/history` — score progression, blind spots, and action steps
+- `/` (Practice): pick a prospect and take a full setting or closing call by voice or text, then get a review
+- `/audit` (Review): add a recording or transcript of a real call and get the same review
+- `/history` (Progress): scores, repeated weak spots, and fixes to tick off
+- `/coach` (Team): client and team progress, and logins. Internal roles only
 
-## Engine
+## How the prospect works
 
-Server routes `/api/analyze`, `/api/mock/turn`, and `/api/mock/debrief` use `XAI_API_KEY`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` when present. With no key, the deterministic C3 engine still audits transcripts and runs multi-turn prospect roleplay.
+- `src/lib/engine/personas.ts` holds each prospect's life, money, setting-call notes, objections and the truth behind them.
+- `src/lib/engine/prospect-prompt.ts` turns that into instructions for a live model. This is the mode to run in production.
+- `src/lib/engine/mock.ts` answers without a model, tracks how the call is going, and picks the hints. It also takes over for a turn if the model fails.
+
+A live model is used when `XAI_API_KEY`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` is set. The account menu shows internal users which mode is on. `PROSPECT_MODEL` and `AUDIT_MODEL` optionally override the default models.
+
+The mic and the prospect's voice are never on together (`src/lib/use-call.ts`). Keep it that way, or the echo comes back.
 
 ## Setup
 

@@ -1,186 +1,126 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { AuditView } from "@/components/AuditView";
-import type { AuditResult, CallType, ProspectChoice } from "@/lib/engine/types";
+import { useRef, useState } from "react";
+import { CallReviewView } from "@/components/CallReviewView";
+import { Segmented } from "@/components/Segmented";
+import type { AuditResult, CallType } from "@/lib/engine/types";
 
-type SpeechRec = {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-};
+const MIN_LENGTH = 40;
 
-export default function AuditPage() {
-  const [callType, setCallType] = useState<CallType>("setting");
-  const [niche, setNiche] = useState("");
-  const [prospectType, setProspectType] = useState<ProspectChoice>("auto");
+export default function ReviewPage() {
+  const [callType, setCallType] = useState<CallType>("closing");
   const [transcript, setTranscript] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"" | "reading" | "reviewing">("");
+  const [over, setOver] = useState(false);
   const [error, setError] = useState("");
-  const [result, setResult] = useState<AuditResult | null>(null);
-  const [listening, setListening] = useState(false);
+  const [review, setReview] = useState<{ result: AuditResult; transcript: string } | null>(null);
+  const file = useRef<HTMLInputElement>(null);
 
-  const canAudit = useMemo(() => transcript.trim().length >= 40, [transcript]);
-
-  async function runAudit(sample?: "setting" | "closing") {
-    setBusy(true);
+  async function run(body: Record<string, string>) {
+    setBusy("reviewing");
     setError("");
-    setResult(null);
     try {
       const response = await fetch("/api/analyze", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(
-          sample
-            ? { sample }
-            : { transcript, callType, niche, prospectType },
-        ),
+        body: JSON.stringify(body),
       });
       const data = (await response.json()) as { error?: string; result?: AuditResult; transcript?: string };
-      if (!response.ok || !data.result) throw new Error(data.error || "The audit could not be completed.");
-      setResult(data.result);
-      if (sample) {
-        setCallType(sample);
-        if (data.transcript) setTranscript(data.transcript);
-      }
+      if (!response.ok || !data.result) throw new Error(data.error || "The review didn't finish. Try again.");
+      setReview({ result: data.result, transcript: data.transcript ?? transcript });
+      window.scrollTo({ top: 0 });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The audit could not be completed.");
+      setError(err instanceof Error ? err.message : "The review didn't finish. Try again.");
     } finally {
-      setBusy(false);
+      setBusy("");
     }
   }
 
-  async function onFile(file: File) {
+  async function read(item: File | undefined) {
+    if (!item) return;
     setError("");
-    const name = file.name.toLowerCase();
-    if (name.endsWith(".txt") || name.endsWith(".vtt") || name.endsWith(".srt")) {
-      setTranscript(await file.text());
+    if (/\.(txt|vtt|srt)$/i.test(item.name)) {
+      setTranscript(await item.text());
       return;
     }
-    if (file.type.startsWith("audio/")) {
+    if (!item.type.startsWith("audio/")) {
+      setError("That file type isn't supported. Use a recording, or a .txt, .vtt or .srt transcript.");
+      return;
+    }
+    setBusy("reading");
+    try {
       const form = new FormData();
-      form.set("audio", file);
+      form.set("audio", item);
       const response = await fetch("/api/transcribe", { method: "POST", body: form });
       const data = (await response.json()) as { error?: string; transcript?: string };
-      if (!response.ok) {
-        setError(data.error || "Audio could not be transcribed.");
-        return;
-      }
+      if (!response.ok) throw new Error(data.error || "The recording couldn't be read. Paste the transcript instead.");
       setTranscript(data.transcript ?? "");
-      return;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The recording couldn't be read. Paste the transcript instead.");
+    } finally {
+      setBusy("");
     }
-    setError("Upload a .txt, .vtt, or .srt transcript, or an audio file.");
   }
 
-  function toggleMic() {
-    const Speech = (window as unknown as { webkitSpeechRecognition?: new () => SpeechRec; SpeechRecognition?: new () => SpeechRec })
-      .SpeechRecognition || (window as unknown as { webkitSpeechRecognition?: new () => SpeechRec }).webkitSpeechRecognition;
-    if (!Speech) {
-      setError("This browser has no speech recognition. Paste the transcript instead.");
-      return;
-    }
-    if (listening) {
-      setListening(false);
-      return;
-    }
-    const recognition = new Speech();
-    recognition.lang = "en-IN";
-    recognition.continuous = true;
-    recognition.interimResults = false;
-    recognition.onresult = (event) => {
-      const chunks: string[] = [];
-      for (let i = 0; i < event.results.length; i += 1) {
-        chunks.push(event.results[i][0].transcript);
-      }
-      setTranscript((current) => `${current}\n${chunks.join(" ")}`.trim());
-    };
-    recognition.onerror = () => {
-      setListening(false);
-      setError("The mic could not start. Paste the transcript, or allow microphone access and try again.");
-    };
-    try {
-      recognition.start();
-    } catch {
-      setError("The mic could not start. Paste the transcript instead.");
-      return;
-    }
-    setListening(true);
-    window.setTimeout(() => {
-      recognition.stop();
-      setListening(false);
-    }, 20000);
+  if (review) {
+    return (
+      <main className="wrap page narrow stack-lg">
+        <CallReviewView result={review.result} transcript={review.transcript} />
+        <div>
+          <button className="btn primary" type="button" onClick={() => { setReview(null); setTranscript(""); }}>
+            Review another call
+          </button>
+        </div>
+      </main>
+    );
   }
 
   return (
-    <main className="shell page stack">
-      <div>
-        <p className="kicker">Module 01 · God of Sales Call Audit</p>
-        <h1>Audit Call</h1>
-        <p className="lede">Paste the transcript, or load a sample. The review quotes the moment the frame broke and gives the line to use instead.</p>
+    <main className="wrap page narrow stack-lg">
+      <div className="stack">
+        <h1>Review a real call</h1>
+        <p className="soft">Add a call you took. You&apos;ll see what cost you the sale and the exact line to use instead.</p>
       </div>
-
-      <section className="card stack">
-        <div className="grid-2">
-          <label>
-            Call type
-            <select value={callType} onChange={(event) => setCallType(event.target.value as CallType)}>
-              <option value="setting">Setting / Triage Call</option>
-              <option value="closing">Closing Call</option>
-            </select>
-          </label>
-          <label>
-            Prospect type
-            <select value={prospectType} onChange={(event) => setProspectType(event.target.value as ProspectChoice)}>
-              <option value="auto">Auto-detect</option>
-              <option value="A">Type A — Over-Excited</option>
-              <option value="B">Type B — Needs Questions</option>
-              <option value="C">Type C — Fearful / Skeptical</option>
-              <option value="4">Type 4 — Direct / No-BS</option>
-            </select>
-          </label>
+      <div className="stack">
+        <Segmented
+          label="Call"
+          value={callType}
+          onChange={setCallType}
+          options={[{ value: "closing", label: "Closing call" }, { value: "setting", label: "Setting call" }]}
+        />
+        <div
+          className="drop"
+          data-over={over}
+          onDragOver={(event) => { event.preventDefault(); setOver(true); }}
+          onDragLeave={() => setOver(false)}
+          onDrop={(event) => { event.preventDefault(); setOver(false); void read(event.dataTransfer.files[0]); }}
+        >
+          <h3>{busy === "reading" ? "Turning your recording into text…" : "Drop the recording or transcript here"}</h3>
+          <button className="btn" type="button" disabled={Boolean(busy)} onClick={() => file.current?.click()}>Choose a file</button>
+          <input ref={file} type="file" accept=".txt,.vtt,.srt,audio/*" hidden onChange={(event) => { void read(event.target.files?.[0]); event.target.value = ""; }} />
         </div>
-        <label>
-          Client niche / offer
-          <input value={niche} onChange={(event) => setNiche(event.target.value)} placeholder="Business Coach, Fitness Coach, Agency Owner" />
-        </label>
-        <label>
-          Transcript
-          <textarea value={transcript} onChange={(event) => setTranscript(event.target.value)} placeholder="Rep: ...&#10;Prospect: ..." />
-        </label>
-        <div className="row">
-          <button className="gold" type="button" disabled={busy || !canAudit} onClick={() => runAudit()}>
-            {busy ? "Auditing…" : "Audit Call"}
+        <textarea
+          className="textarea"
+          aria-label="Transcript"
+          value={transcript}
+          onChange={(event) => setTranscript(event.target.value)}
+          placeholder={"Or paste the transcript here\n\nRep: …\nProspect: …"}
+        />
+        {error ? <p className="error" role="alert">{error}</p> : null}
+        <div className="between">
+          <button
+            className="btn primary big"
+            type="button"
+            disabled={Boolean(busy) || transcript.trim().length < MIN_LENGTH}
+            onClick={() => void run({ transcript, callType })}
+          >
+            {busy === "reviewing" ? "Reviewing your call…" : "Review this call"}
           </button>
-          <button className="ghost" type="button" disabled={busy} onClick={() => runAudit("setting")}>
-            Try Sample Setting Call
-          </button>
-          <button className="ghost" type="button" disabled={busy} onClick={() => runAudit("closing")}>
-            Try Sample Closing Call
-          </button>
-          <label className="ghost" style={{ textTransform: "none", letterSpacing: 0 }}>
-            Upload transcript or audio
-            <input
-              type="file"
-              accept=".txt,.vtt,.srt,audio/*"
-              hidden
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (file) void onFile(file);
-              }}
-            />
-          </label>
-          <button className="ghost" type="button" onClick={toggleMic}>
-            {listening ? "Listening…" : "Mic fallback"}
+          <button className="link" type="button" disabled={Boolean(busy)} onClick={() => void run({ sample: callType })}>
+            See an example review
           </button>
         </div>
-        {error ? <p className="error">{error}</p> : null}
-      </section>
-
-      {result ? <AuditView result={result} /> : null}
+      </div>
     </main>
   );
 }

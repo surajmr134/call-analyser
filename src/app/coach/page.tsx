@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ScoreGraph } from "@/components/ScoreGraph";
+import { Segmented } from "@/components/Segmented";
 
 type Leader = {
   id: string;
@@ -100,7 +101,6 @@ export default function CoachPage() {
   const [email, setEmail] = useState("");
   const [issued, setIssued] = useState("");
   const [notice, setNotice] = useState("");
-  const [copied, setCopied] = useState("");
   const [newName, setNewName] = useState("");
   const [newUsername, setNewUsername] = useState("");
   const [newRole, setNewRole] = useState("team");
@@ -110,7 +110,7 @@ export default function CoachPage() {
   async function load() {
     const response = await fetch("/api/coach");
     const payload = (await response.json()) as GroupPayload & { error?: string };
-    if (!response.ok) throw new Error(payload.error || "Coach dashboard unavailable.");
+    if (!response.ok) throw new Error(payload.error || "The team page didn't load. Refresh it.");
     setData(payload);
   }
 
@@ -121,6 +121,7 @@ export default function CoachPage() {
   async function act(body: Record<string, string>) {
     setError("");
     setNotice("");
+    setIssued("");
     const response = await fetch("/api/coach", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -134,45 +135,35 @@ export default function CoachPage() {
       code?: string;
     };
     if (!response.ok) {
-      setError(payload.error || "That coach action failed.");
+      setError(payload.error || "That didn't work. Try again.");
       return;
     }
     if (payload.accessCode) setIssued(`Access code for ${payload.email}: ${payload.accessCode}`);
     if (payload.code && payload.username) setIssued(`New team code for ${payload.username}: ${payload.code}`);
-    if (body.action === "simulate-cancel") setNotice("Demo client cancelled. Their next login and any live session are revoked.");
-    if (body.action === "restore-demo") setNotice("Demo clients restored to active.");
-    if (body.action === "set-team-status") setNotice("Team access updated.");
-    if (body.action === "add-team-member") setNotice("Team member added. Copy their credentials from Team Access.");
+    if (body.action === "simulate-cancel") setNotice("The test client is cancelled and signed out.");
+    if (body.action === "restore-demo") setNotice("Test clients are active again.");
+    if (body.action === "set-team-status") setNotice("Login updated.");
+    if (body.action === "add-team-member") setNotice("Added. Copy their login below.");
     if (body.action === "set-admin-code") {
-      setNotice("Suraj admin code updated. Use username suraj with this code on the next sign-in.");
+      setNotice("Saved. Use this code with the username suraj next time you sign in.");
       setAdminCode("");
     }
     await load();
   }
 
-  async function openClient(id: string) {
-    const response = await fetch(`/api/coach?clientId=${encodeURIComponent(id)}`);
+  async function openProfile(kind: "clientId" | "teamId", id: string) {
+    const response = await fetch(`/api/coach?${kind}=${encodeURIComponent(id)}`);
     const payload = (await response.json()) as Profile & { error?: string };
     if (!response.ok) {
-      setError(payload.error || "Client profile unavailable.");
+      setError(payload.error || "That profile didn't load. Try again.");
       return;
     }
     setProfile(payload);
   }
 
-  async function openTeamMember(id: string) {
-    const response = await fetch(`/api/coach?teamId=${encodeURIComponent(id)}`);
-    const payload = (await response.json()) as Profile & { error?: string };
-    if (!response.ok) {
-      setError(payload.error || "Team profile unavailable.");
-      return;
-    }
-    setProfile(payload);
-  }
-
-  async function copySurajCode(code: string) {
-    await navigator.clipboard.writeText(code);
-    setCopied("Copied Suraj's admin code.");
+  async function copy(text: string, done: string) {
+    await navigator.clipboard.writeText(text);
+    setNotice(done);
   }
 
   async function copyCredentials(member: TeamAccess) {
@@ -182,286 +173,232 @@ export default function CoachPage() {
       `Username: ${member.username}`,
       `Team code: ${member.code}`,
     ].join("\n");
-    await navigator.clipboard.writeText(text);
-    setCopied(`Copied ${member.name}'s login for WhatsApp.`);
+    await copy(text, `Copied ${member.name}'s login. Paste it into WhatsApp.`);
   }
 
   const canManage = Boolean(data?.viewer.canManageClients);
+  const tabs: Array<{ value: Tab; label: string }> = [
+    { value: "clients", label: "Clients" },
+    ...(data?.viewer.canViewTeam ? [{ value: "team" as const, label: "Team" }] : []),
+    ...(data?.viewer.canManageTeam ? [{ value: "access" as const, label: "Logins" }] : []),
+  ];
+  const summary = tab === "team" ? data?.team : data?.group;
+  const surajCode = data?.teamAccess.find((member) => member.username === "suraj")?.code;
 
   return (
-    <main className="shell page stack">
-      <div>
-        <p className="kicker">Coach Dashboard</p>
-        <h1>Clients and internal team</h1>
-        <p className="lede">Client cohort metrics stay separate from internal sales-team practice.</p>
-      </div>
-      {error ? <p className="error">{error}</p> : null}
-      {notice ? <p className="ok">{notice}</p> : null}
-      {copied ? <p className="ok">{copied}</p> : null}
-
-      <div className="row">
-        <button className={tab === "clients" ? "gold" : "ghost"} type="button" onClick={() => { setTab("clients"); setProfile(null); }}>
-          Clients
-        </button>
-        {data?.viewer.canViewTeam ? (
-          <button className={tab === "team" ? "gold" : "ghost"} type="button" onClick={() => { setTab("team"); setProfile(null); }}>
-            Internal Team
-          </button>
-        ) : null}
-        {data?.viewer.canManageTeam ? (
-          <button className={tab === "access" ? "gold" : "ghost"} type="button" onClick={() => { setTab("access"); setProfile(null); }}>
-            Team Access
-          </button>
+    <main className="wrap page stack-lg">
+      <div className="between">
+        <h1>Team</h1>
+        {tabs.length > 1 ? (
+          <Segmented label="View" value={tab} options={tabs} onChange={(value) => { setTab(value); setIssued(""); setNotice(""); }} />
         ) : null}
       </div>
 
-      {!data ? <p className="muted">Loading coach telemetry…</p> : null}
+      {error || notice || issued ? (
+        <div role="status">
+          {error ? <p className="error">{error}</p> : null}
+          {notice ? <p className="ok">{notice}</p> : null}
+          {issued ? <p className="ok">{issued}</p> : null}
+        </div>
+      ) : null}
+      {!data && !error ? <p className="soft">Loading…</p> : null}
 
-      {data && tab === "clients" ? (
+      {data && summary && tab !== "access" ? (
         <>
-          <section className="grid-3">
-            <article className="card"><p className="kicker">Hours practiced</p><h2>{data.group.totalHours}</h2></article>
-            <article className="card"><p className="kicker">Total reps</p><h2>{data.group.totalReps}</h2></article>
-            <article className="card"><p className="kicker">Average C3 score</p><h2>{data.group.averageScore}</h2></article>
-            <article className="card"><p className="kicker">Average improvement</p><h2>{data.group.averageImprovement}</h2></article>
-            <article className="card"><p className="kicker">Feedback applied</p><h2>{data.group.feedbackAppliedPct}%</h2></article>
-            <article className="card"><p className="kicker">At-risk clients</p><h2>{data.group.atRisk.length}</h2></article>
+          <section className="panel stack">
+            <dl className="figures">
+              <div><dt>Average score</dt><dd className="num">{summary.averageScore}</dd></div>
+              <div><dt>Improvement</dt><dd className="num">{summary.averageImprovement > 0 ? "+" : ""}{summary.averageImprovement}</dd></div>
+              <div><dt>Calls</dt><dd className="num">{summary.totalReps}</dd></div>
+              <div><dt>Hours</dt><dd className="num">{summary.totalHours}</dd></div>
+              <div><dt>Fixes practised</dt><dd className="num">{summary.feedbackAppliedPct}%</dd></div>
+            </dl>
+            <ScoreGraph points={summary.graph} />
           </section>
 
-          <section className="card stack">
-            <h3>Group improvement</h3>
-            <ScoreGraph points={data.group.graph} />
-          </section>
-
-          <section className="card stack">
-            <h3>Client leaderboard</h3>
-            {data.group.leaderboard.map((client) => (
-              <div className="history-item" key={client.id}>
-                <div>
-                  <strong>{client.name}</strong>
-                  <p className="muted">
-                    {client.email} · {client.status} · {client.reps} reps · {client.hours}h · feedback {client.feedbackAppliedPct}%
-                    {client.atRisk ? " · at risk" : ""}
-                  </p>
-                </div>
-                <div className="row">
-                  <button className="ghost" type="button" onClick={() => void openClient(client.id)}>
-                    Open profile
-                  </button>
-                  {canManage ? (
-                    client.status === "active" ? (
-                      <button className="ghost" type="button" onClick={() => void act({ action: "set-status", clientId: client.id, status: "paused" })}>
-                        Pause
+          {tab === "clients" ? (
+            <section className="stack">
+              <h2>Clients</h2>
+              {data.group.leaderboard.length === 0 ? <p className="soft">No clients have practised yet.</p> : null}
+              <ul className="list">
+                {data.group.leaderboard.map((client) => (
+                  <li className="list-row" key={client.id}>
+                    <div>
+                      <button className="link" style={{ padding: 0, color: "inherit" }} type="button" onClick={() => void openProfile("clientId", client.id)}>
+                        <strong>{client.name}</strong>
                       </button>
-                    ) : (
-                      <button className="ghost" type="button" onClick={() => void act({ action: "set-status", clientId: client.id, status: "active" })}>
-                        Restore
-                      </button>
-                    )
-                  ) : null}
-                </div>
-              </div>
-            ))}
-          </section>
-
-          <section className="card stack">
-            <h3>Low-activity flags</h3>
-            {data.group.atRisk.length === 0 ? <p className="muted">No at-risk flags right now.</p> : null}
-            {data.group.atRisk.map((client) => (
-              <p key={client.id}>{client.name} needs a nudge. Status {client.status}, {client.reps} reps.</p>
-            ))}
-          </section>
-
-          {canManage ? (
-            <>
-              <section className="card stack">
-                <h3>Issue a client login</h3>
-                <label>Name<input value={name} onChange={(event) => setName(event.target.value)} /></label>
-                <label>Email<input value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-                <button className="gold" type="button" onClick={() => void act({ action: "create-client", name, email })}>
-                  Create client access
-                </button>
-                {issued ? <p className="ok">{issued}</p> : null}
-              </section>
-
-              <section className="card stack">
-                <h3>Demo lockout test</h3>
-                <p className="muted">
-                  Sample client roster for testing lockout. Live HTSyndicate clients sign in with their Delivery Tracker email and access code.
-                </p>
-                {data.demoClients.map((client) => (
-                  <p key={client.email}>
-                    {client.name} · {client.email} · {client.status} · code {client.code}
-                  </p>
+                      <p className="faint">
+                        {client.reps} {client.reps === 1 ? "call" : "calls"}, {client.hours} hours{client.status === "active" ? "" : `, ${client.status}`}
+                        {client.atRisk ? <span className="error">. Needs a nudge</span> : null}
+                      </p>
+                    </div>
+                    <div className="row">
+                      <span className="pill num">{client.averageScore}</span>
+                      {canManage ? (
+                        <button
+                          className="btn small"
+                          type="button"
+                          onClick={() => void act({ action: "set-status", clientId: client.id, status: client.status === "active" ? "paused" : "active" })}
+                        >
+                          {client.status === "active" ? "Pause" : "Restore"}
+                        </button>
+                      ) : null}
+                    </div>
+                  </li>
                 ))}
-                <div className="row">
-                  <button className="danger" type="button" onClick={() => void act({ action: "simulate-cancel" })}>
-                    Simulate Client Cancelled → Verify Auto-Revoke
-                  </button>
-                  <button className="ghost" type="button" onClick={() => void act({ action: "restore-demo" })}>
-                    Restore demo clients
-                  </button>
-                </div>
-              </section>
-
-              <section className="card stack">
-                <h3>Delivery Tracker sync</h3>
-                <p className="muted">
-                  Live HTSyndicate Delivery Tracker sync is on. Client practice posts automatically with each client&apos;s email and access code.
-                </p>
-                <p className="muted">Sync queue: {JSON.stringify(data.sync ?? {})}</p>
-                <button className="ghost" type="button" onClick={() => void act({ action: "flush-sync" })}>
-                  Retry sync
-                </button>
-              </section>
-            </>
+              </ul>
+            </section>
           ) : (
-            <p className="muted">Client metrics are read-only for the internal team.</p>
+            <section className="stack">
+              <h2>Your team</h2>
+              <ul className="list">
+                {data.team?.leaderboard.map((member) => (
+                  <li key={member.id}>
+                    <button className="list-row" type="button" onClick={() => void openProfile("teamId", member.id)}>
+                      <div>
+                        <strong>{member.name}</strong>
+                        <p className="faint">{member.title}. {member.reps} {member.reps === 1 ? "call" : "calls"}, {member.hours} hours</p>
+                      </div>
+                      <span className="pill num">{member.averageScore}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
         </>
       ) : null}
 
-      {data && tab === "team" && data.team ? (
-        <>
-          <section className="grid-3">
-            <article className="card"><p className="kicker">Team hours practiced</p><h2>{data.team.totalHours}</h2></article>
-            <article className="card"><p className="kicker">Team reps</p><h2>{data.team.totalReps}</h2></article>
-            <article className="card"><p className="kicker">Team average C3 score</p><h2>{data.team.averageScore}</h2></article>
-            <article className="card"><p className="kicker">Team improvement</p><h2>{data.team.averageImprovement}</h2></article>
-            <article className="card"><p className="kicker">Feedback applied</p><h2>{data.team.feedbackAppliedPct}%</h2></article>
-          </section>
-
-          <section className="card stack">
-            <h3>Team improvement graph</h3>
-            <ScoreGraph points={data.team.graph} />
-          </section>
-
-          <section className="card stack">
-            <h3>Internal team breakdown</h3>
-            {data.team.leaderboard.map((member) => (
-              <div className="history-item" key={member.id}>
-                <div>
-                  <strong>{member.name}</strong>
-                  <p className="muted">
-                    {member.username} · {member.title} · {member.hours}h · {member.reps} reps · latest {member.latestScore ?? "—"} · improvement {member.improvement} · feedback {member.feedbackAppliedPct}%
-                  </p>
-                </div>
-                <button className="ghost" type="button" onClick={() => void openTeamMember(member.id)}>
-                  Open profile
-                </button>
-              </div>
-            ))}
-          </section>
-        </>
+      {data && tab === "clients" && canManage ? (
+        <section>
+          <details className="more">
+            <summary>Add a client login</summary>
+            <form className="stack narrow" style={{ marginInline: 0 }} onSubmit={(event) => { event.preventDefault(); void act({ action: "create-client", name, email }); }}>
+              <label className="field">Name<input required value={name} onChange={(event) => setName(event.target.value)} /></label>
+              <label className="field">Email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+              <div><button className="btn primary" type="submit">Create login</button></div>
+            </form>
+          </details>
+          <details className="more">
+            <summary>Tracker sync and test clients</summary>
+            <div className="stack">
+              <p className="soft">
+                Practice is sent to the Delivery Tracker automatically.
+                {Object.keys(data.sync ?? {}).length ? ` Queue: ${Object.entries(data.sync).map(([key, count]) => `${count} ${key}`).join(", ")}.` : " Nothing is waiting."}
+              </p>
+              <div><button className="btn small" type="button" onClick={() => void act({ action: "flush-sync" })}>Send again now</button></div>
+              {data.demoClients.length ? (
+                <>
+                  <h3>Test clients</h3>
+                  {data.demoClients.map((client) => (
+                    <p className="soft" key={client.email}>{client.name}, {client.email}, {client.status}, code {client.code}</p>
+                  ))}
+                  <div className="row">
+                    <button className="btn small danger" type="button" onClick={() => void act({ action: "simulate-cancel" })}>Test a cancelled client</button>
+                    <button className="btn small" type="button" onClick={() => void act({ action: "restore-demo" })}>Restore test clients</button>
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </details>
+        </section>
       ) : null}
 
       {data && tab === "access" && data.viewer.canManageTeam ? (
         <>
-          <section className="card stack">
-            <h3>Suraj admin code</h3>
-            <p className="muted">
-              Current suraj code: {data.teamAccess.find((member) => member.username === "suraj")?.code || "Not ready yet"}
-            </p>
-            <div className="row">
-              <button
-                className="gold"
-                type="button"
-                onClick={() => {
-                  const code = data.teamAccess.find((member) => member.username === "suraj")?.code;
-                  if (code) void copySurajCode(code);
-                }}
+          <section className="stack">
+            <h2>Team logins</h2>
+            <ul className="list">
+              {data.teamAccess.map((member) => (
+                <li className="list-row" style={{ flexWrap: "wrap" }} key={member.id}>
+                  <div>
+                    <strong>{member.name}</strong>
+                    <p className="faint">{member.username}, {member.title}{member.status === "active" ? "" : ", turned off"}</p>
+                  </div>
+                  <div className="row">
+                    <button className="btn small" type="button" onClick={() => void copyCredentials(member)}>Copy login</button>
+                    <button className="btn small" type="button" onClick={() => void act({ action: "rotate-team-code", memberId: member.id })}>New code</button>
+                    {member.username === "suraj" ? null : (
+                      <button
+                        className={member.status === "active" ? "btn small danger" : "btn small"}
+                        type="button"
+                        onClick={() => void act({ action: "set-team-status", memberId: member.id, status: member.status === "active" ? "disabled" : "active" })}
+                      >
+                        {member.status === "active" ? "Turn off" : "Turn on"}
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+          <section>
+            <details className="more">
+              <summary>Add a team member</summary>
+              <form
+                className="stack narrow"
+                style={{ marginInline: 0 }}
+                onSubmit={(event) => { event.preventDefault(); void act({ action: "add-team-member", name: newName, username: newUsername, role: newRole, title: newTitle }); }}
               >
-                Copy admin code
-              </button>
-            </div>
-            <label>
-              Set custom admin code
-              <input
-                value={adminCode}
-                onChange={(event) => setAdminCode(event.target.value)}
-                autoComplete="new-password"
-                placeholder="At least 8 characters"
-              />
-            </label>
-            <button className="gold" type="button" onClick={() => void act({ action: "set-admin-code", code: adminCode })}>
-              Set Custom Admin Code
-            </button>
-          </section>
-
-          <section className="card stack">
-            <h3>Internal team access</h3>
-            <p className="muted">Copy a login, rotate a code, or disable access if someone leaves. Shivani Sahu is the internal closer, not a client.</p>
-            {data.teamAccess.map((member) => (
-              <div className="history-item" key={member.id}>
-                <div>
-                  <strong>{member.name}</strong>
-                  <p className="muted">
-                    {member.username} · {member.role} · {member.title} · {member.status === "active" ? "Active" : "Disabled"} · {member.code}
-                  </p>
-                </div>
+                <label className="field">Name<input required value={newName} onChange={(event) => setNewName(event.target.value)} /></label>
+                <label className="field">Username<input required value={newUsername} onChange={(event) => setNewUsername(event.target.value)} autoCapitalize="none" /></label>
+                <label className="field">Job title<input value={newTitle} onChange={(event) => setNewTitle(event.target.value)} /></label>
+                <label className="field">
+                  Access
+                  <select value={newRole} onChange={(event) => setNewRole(event.target.value)}>
+                    <option value="team">Team</option>
+                    <option value="coach">Coach</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </label>
+                <div><button className="btn primary" type="submit">Add team member</button></div>
+              </form>
+            </details>
+            <details className="more">
+              <summary>Change your admin code</summary>
+              <form className="stack narrow" style={{ marginInline: 0 }} onSubmit={(event) => { event.preventDefault(); void act({ action: "set-admin-code", code: adminCode }); }}>
+                <label className="field">
+                  New code, at least 8 characters
+                  <input required minLength={8} value={adminCode} onChange={(event) => setAdminCode(event.target.value)} autoComplete="new-password" />
+                </label>
                 <div className="row">
-                  <button className="gold" type="button" onClick={() => void copyCredentials(member)}>
-                    Copy Credentials
-                  </button>
-                  <button className="ghost" type="button" onClick={() => void act({ action: "rotate-team-code", memberId: member.id })}>
-                    Rotate code
-                  </button>
-                  {member.username === "suraj" ? null : member.status === "active" ? (
-                    <button className="danger" type="button" onClick={() => void act({ action: "set-team-status", memberId: member.id, status: "disabled" })}>
-                      Disable
-                    </button>
-                  ) : (
-                    <button className="ghost" type="button" onClick={() => void act({ action: "set-team-status", memberId: member.id, status: "active" })}>
-                      Restore
-                    </button>
-                  )}
+                  <button className="btn primary" type="submit">Save code</button>
+                  {surajCode ? <button className="btn" type="button" onClick={() => void copy(surajCode, "Copied your current code.")}>Copy current code</button> : null}
                 </div>
-              </div>
-            ))}
-            {issued ? <p className="ok">{issued}</p> : null}
-          </section>
-
-          <section className="card stack">
-            <h3>Add new team member</h3>
-            <label>Name<input value={newName} onChange={(event) => setNewName(event.target.value)} /></label>
-            <label>Username<input value={newUsername} onChange={(event) => setNewUsername(event.target.value)} /></label>
-            <label>
-              Role
-              <select value={newRole} onChange={(event) => setNewRole(event.target.value)}>
-                <option value="team">Team</option>
-                <option value="coach">Coach</option>
-                <option value="admin">Admin</option>
-              </select>
-            </label>
-            <label>Title<input value={newTitle} onChange={(event) => setNewTitle(event.target.value)} /></label>
-            <button
-              className="gold"
-              type="button"
-              onClick={() => void act({ action: "add-team-member", name: newName, username: newUsername, role: newRole, title: newTitle })}
-            >
-              Add team member
-            </button>
+              </form>
+            </details>
           </section>
         </>
       ) : null}
 
       {profile ? (
-        <section className="card stack">
-          <h3>{profile.client?.name || profile.member?.name}</h3>
-          <p className="muted">
-            {profile.client
-              ? `${profile.client.email} · ${profile.client.status}`
-              : `${profile.member?.username} · ${profile.member?.title} · ${profile.member?.status}`}
-            {` · ${profile.hours} hours · ${profile.reps} reps · feedback ${profile.feedbackAppliedPct}% · improvement ${profile.improvement}`}
-          </p>
-          <ScoreGraph points={profile.graph} />
-          <p>Recurring blind spots: {profile.blindSpots.map((spot) => `${spot.label} (${spot.count})`).join(", ") || "None yet"}</p>
-          {profile.history.map((item) => (
-            <p key={item.id} className="muted">
-              {item.title} · {item.kind} · score {item.score} · {item.durationMinutes} min
-            </p>
-          ))}
-        </section>
+        <div className="scrim" onClick={() => setProfile(null)}>
+          <aside className="side stack" role="dialog" aria-label={profile.client?.name || profile.member?.name} onClick={(event) => event.stopPropagation()}>
+            <div className="between">
+              <h2>{profile.client?.name || profile.member?.name}</h2>
+              <button className="btn small" type="button" autoFocus onClick={() => setProfile(null)}>Close</button>
+            </div>
+            <p className="faint">{profile.client ? profile.client.email : `${profile.member?.username}, ${profile.member?.title}`}</p>
+            <dl className="figures">
+              <div><dt>Calls</dt><dd className="num">{profile.reps}</dd></div>
+              <div><dt>Hours</dt><dd className="num">{profile.hours}</dd></div>
+              <div><dt>Improvement</dt><dd className="num">{profile.improvement > 0 ? "+" : ""}{profile.improvement}</dd></div>
+              <div><dt>Fixes practised</dt><dd className="num">{profile.feedbackAppliedPct}%</dd></div>
+            </dl>
+            <ScoreGraph points={profile.graph} />
+            {profile.blindSpots.length ? (
+              <p><span className="soft">Keeps slipping on: </span>{profile.blindSpots.map((spot) => spot.label).join(", ")}</p>
+            ) : null}
+            <ul className="list">
+              {profile.history.map((item) => (
+                <li className="list-row" key={item.id}>
+                  <div><strong>{item.title}</strong><p className="faint">{item.durationMinutes} min</p></div>
+                  <span className="pill num">{item.score}</span>
+                </li>
+              ))}
+            </ul>
+          </aside>
+        </div>
       ) : null}
     </main>
   );

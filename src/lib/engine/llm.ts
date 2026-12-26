@@ -1,8 +1,9 @@
-import { analyzeCall, transcriptFromTurns } from "./analyze";
-import { advanceMock, whisperFor } from "./mock";
+import { analyzeCall } from "./analyze";
+import { advanceMock, hintFor, repeatsEarlierLine } from "./mock";
 import { getPersona } from "./personas";
-import { sanitizeDeep, sanitizeCoachText } from "./sanitize";
-import type { AnalyzeInput, AuditResult, MockState } from "./types";
+import { prospectSystemPrompt, prospectTurnPrompt } from "./prospect-prompt";
+import { sanitizeDeep, sanitizeProspectText } from "./sanitize";
+import type { AnalyzeInput, AuditResult, MockState, ObjectionKind } from "./types.ts";
 
 type Provider = { name: "xai" | "openai" | "anthropic"; key: string };
 
@@ -33,58 +34,103 @@ Objections are isolated before they are handled. Money is usually fear.
 A call ends in a yes or a no. An open loop is a leak.
 Return JSON only.`;
 
-async function complete(system: string, user: string): Promise<string | null> {
+type Job = "turn" | "audit";
+type ModelChoice = { model: string; effort?: "low" | "medium" };
+
+/** Tried in order. The second entry covers an account that cannot use the first. */
+const MODELS: Record<Provider["name"], Record<Job, ModelChoice[]>> = {
+  xai: {
+    turn: [{ model: "grok-4.3", effort: "low" }, { model: "grok-4.3" }],
+    audit: [{ model: "grok-4.7" }, { model: "grok-4.3" }],
+  },
+  openai: {
+    turn: [{ model: "gpt-6.1-terra", effort: "low" }, { model: "gpt-4o-mini" }],
+    audit: [{ model: "gpt-6.1-terra", effort: "medium" }, { model: "gpt-4o-mini" }],
+  },
+  anthropic: {
+    turn: [{ model: "claude-opus-5-6", effort: "low" }, { model: "claude-haiku-5-5", effort: "low" }],
+    audit: [{ model: "claude-opus-5-6", effort: "medium" }, { model: "claude-haiku-5-5", effort: "medium" }],
+  },
+};
+
+const LIMITS: Record<Job, { timeoutMs: number; maxTokens: number }> = {
+  turn: { timeoutMs: 20_000, maxTokens: 3000 },
+  audit: { timeoutMs: 50_000, maxTokens: 12000 },
+};
+
+function choicesFor(provider: Provider, job: Job): ModelChoice[] {
+  const chosen = process.env[job === "turn" ? "PROSPECT_MODEL" : "AUDIT_MODEL"]?.trim();
+  const defaults = MODELS[provider.name][job];
+  return chosen ? [{ model: chosen }, ...defaults] : defaults;
+}
+
+async function callModel(
+  provider: Provider,
+  choice: ModelChoice,
+  job: Job,
+  system: string,
+  user: string,
+  signal: AbortSignal,
+): Promise<{ text: string | null; tryNext: boolean }> {
+  const anthropic = provider.name === "anthropic";
+  const url = anthropic
+    ? "https://api.anthropic.com/v1/messages"
+    : provider.name === "xai"
+      ? "https://api.x.ai/v1/chat/completions"
+      : "https://api.openai.com/v1/chat/completions";
+  const response = await fetch(url, {
+    method: "POST",
+    signal,
+    headers: anthropic
+      ? { "content-type": "application/json", "x-api-key": provider.key, "anthropic-version": "2023-06-01" }
+      : { "content-type": "application/json", authorization: `Bearer ${provider.key}` },
+    body: JSON.stringify(
+      anthropic
+        ? {
+            model: choice.model,
+            max_tokens: LIMITS[job].maxTokens,
+            system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
+            messages: [{ role: "user", content: user }],
+            ...(choice.effort ? { output_config: { effort: choice.effort } } : {}),
+          }
+        : {
+            model: choice.model,
+            messages: [
+              { role: "system", content: system },
+              { role: "user", content: user },
+            ],
+            ...(choice.effort ? { reasoning_effort: choice.effort } : {}),
+          },
+    ),
+  });
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).slice(0, 300);
+    console.error(`[engine] ${provider.name} ${choice.model} ${job} failed: ${response.status} ${detail}`);
+    return { text: null, tryNext: response.status === 400 || response.status === 403 || response.status === 404 };
+  }
+  if (anthropic) {
+    const data = (await response.json()) as { content?: Array<{ type?: string; text?: string }> };
+    const text = (data.content ?? []).filter((block) => block.type === "text").map((block) => block.text ?? "").join("");
+    return { text: text || null, tryNext: false };
+  }
+  const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
+  return { text: data.choices?.[0]?.message?.content ?? null, tryNext: false };
+}
+
+async function complete(job: Job, system: string, user: string): Promise<string | null> {
   const provider = activeProvider();
   if (!provider) return null;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
+  const timer = setTimeout(() => controller.abort(), LIMITS[job].timeoutMs);
   try {
-    if (provider.name === "anthropic") {
-      const response = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        signal: controller.signal,
-        headers: {
-          "content-type": "application/json",
-          "x-api-key": provider.key,
-          "anthropic-version": "2023-06-01",
-        },
-        body: JSON.stringify({
-          model: "claude-3-5-sonnet-latest",
-          max_tokens: 2500,
-          system,
-          messages: [{ role: "user", content: user }],
-        }),
-      });
-      if (!response.ok) return null;
-      const data = (await response.json()) as { content?: Array<{ text?: string }> };
-      return data.content?.[0]?.text ?? null;
+    for (const choice of choicesFor(provider, job)) {
+      const { text, tryNext } = await callModel(provider, choice, job, system, user, controller.signal);
+      if (text) return text;
+      if (!tryNext) return null;
     }
-
-    const url =
-      provider.name === "xai"
-        ? "https://api.x.ai/v1/chat/completions"
-        : "https://api.openai.com/v1/chat/completions";
-    const model = provider.name === "xai" ? "grok-4" : "gpt-4o-mini";
-    const response = await fetch(url, {
-      method: "POST",
-      signal: controller.signal,
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${provider.key}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.4,
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: user },
-        ],
-      }),
-    });
-    if (!response.ok) return null;
-    const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
-    return data.choices?.[0]?.message?.content ?? null;
-  } catch {
+    return null;
+  } catch (error) {
+    console.error(`[engine] ${provider.name} ${job} did not answer:`, error instanceof Error ? error.message : error);
     return null;
   } finally {
     clearTimeout(timer);
@@ -112,6 +158,7 @@ function isAudit(value: unknown): value is AuditResult {
 export async function analyzeWithEngine(input: AnalyzeInput): Promise<AuditResult> {
   const fallback = analyzeCall(input);
   const raw = await complete(
+    "audit",
     COACH_RULES,
     `Audit this ${input.callType} call. Niche: ${input.niche || "unspecified"}. Prospect type hint: ${input.prospectType || "auto"}.
 Return JSON with keys: overallScore, band, verdict, prospectType, prospectLabel, prospectAdaptation, prospectSignals, stages, moments, objections, actions, ending, talkRatio, criticalFails, signOff, callType, niche, engine.
@@ -120,14 +167,20 @@ moments items: quote, speaker, issue, rewrite, principle.
 objections items: quote, kind, handled, c3Move, surajLine.
 actions items: title, detail, drill. Exactly 3 actions.
 Transcript:
-${input.transcript.slice(0, 18000)}`,
+${input.transcript.slice(0, 60000)}`,
   );
   if (!raw) return fallback;
   const parsed = extractJson(raw);
   if (!isAudit(parsed)) return fallback;
+  // A list the model left out or sent in another shape keeps the rule-based version.
+  const lists = ["prospectSignals", "objections", "actions", "criticalFails"] as const;
+  for (const key of lists) {
+    if (!Array.isArray(parsed[key])) delete (parsed as Partial<AuditResult>)[key];
+  }
   return sanitizeDeep({
     ...fallback,
     ...parsed,
+    talkRatio: fallback.talkRatio,
     engine: "llm",
     callType: input.callType,
     niche: input.niche?.trim() ?? "",
@@ -135,39 +188,63 @@ ${input.transcript.slice(0, 18000)}`,
   });
 }
 
+type ProspectReply = {
+  say?: string;
+  certainty?: number;
+  objection?: string;
+  outcome?: string;
+};
+
+const OUTCOMES = new Set(["open", "yes", "no", "think"]);
+const OBJECTIONS = new Set(["think", "money", "partner", "time", "trust", "diy"]);
+
+/** One prospect turn. `live` is false when the built-in prospect had to answer. */
 export async function mockTurnWithEngine(
   state: MockState,
   repText: string,
-): Promise<{ state: MockState; reply: string; whisper: string }> {
-  const fallback = advanceMock(state, repText);
+): Promise<{ state: MockState; reply: string; whisper: string; live: boolean }> {
+  const builtIn = advanceMock(state, repText);
   const persona = getPersona(state.personaId);
-  if (!persona) return fallback;
-  const raw = await complete(
-    `You are roleplaying a prospect. Stay 100% in character. Speak Indian English with light Roman-script Hindi. Never use Devanagari.
-Do not fold unless the rep earns certainty with questions, isolation, and responsibility. Weak questions get vague answers. Early pitch gets an objection. Discounting lowers trust.
-Difficulty: ${state.difficulty}. Call type: ${state.callType}.
-Persona: ${persona.name}, ${persona.role}, ${persona.typeLabel}. Pain: ${persona.pain}. Fear: ${persona.fear}. Second voice: ${persona.secondVoice}.
-Return JSON: {"reply":"...","phase":"...","openness":0,"certainty":0,"outcome":"open|yes|no|think"}`,
-    `Conversation so far:\n${transcriptFromTurns(state.history)}\nRep: ${repText}\nProspect reply only in character.`,
-  );
-  if (!raw) return fallback;
-  const parsed = extractJson(raw) as { reply?: string; phase?: string; openness?: number; certainty?: number; outcome?: MockState["outcome"] } | null;
-  if (!parsed?.reply) return fallback;
+  if (!persona || !activeProvider()) return { ...builtIn, live: false };
+
+  const system = prospectSystemPrompt(persona, state);
+  let parsed: ProspectReply | null = null;
+  let reply = "";
+  let note = "";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const raw = await complete("turn", system, prospectTurnPrompt(state, repText, note));
+    if (!raw) break;
+    const candidate = extractJson(raw) as ProspectReply | null;
+    const line = sanitizeProspectText(candidate?.say ?? "").slice(0, 900);
+    if (!line) continue;
+    parsed = candidate;
+    reply = line;
+    if (!repeatsEarlierLine(line, state.said)) break;
+    note = `You were about to say "${line}", which repeats yourself. Say something new that answers them.`;
+  }
+  if (!parsed || !reply || repeatsEarlierLine(reply, state.said)) return { ...builtIn, live: false };
+
+  const tracked = builtIn.state;
+  const objection = OBJECTIONS.has(parsed.objection ?? "") ? (parsed.objection as ObjectionKind) : null;
+  const outcome = OUTCOMES.has(parsed.outcome ?? "") ? (parsed.outcome as MockState["outcome"]) : "open";
   const next: MockState = {
-    ...fallback.state,
-    phase: parsed.phase || fallback.state.phase,
-    openness: typeof parsed.openness === "number" ? parsed.openness : fallback.state.openness,
-    certainty: typeof parsed.certainty === "number" ? parsed.certainty : fallback.state.certainty,
-    outcome: parsed.outcome || fallback.state.outcome,
-    history: [
-      ...state.history,
-      { role: "rep", text: repText.trim().slice(0, 1200) },
-      { role: "prospect", text: sanitizeCoachText(parsed.reply).slice(0, 800) },
-    ],
+    ...tracked,
+    outcome,
+    phase: outcome !== "open" ? "decided" : objection ? "objection" : tracked.phase === "decided" ? "decision" : tracked.phase,
+    certainty:
+      typeof parsed.certainty === "number"
+        ? Math.max(0, Math.min(100, Math.round(parsed.certainty)))
+        : tracked.certainty,
+    objection: objection
+      ? {
+          id: persona.objections.find((item) => item.kind === objection)?.id ?? persona.objections[0].id,
+          kind: objection,
+          stage: state.objection?.kind === objection ? "isolated" : "raised",
+          pushes: 0,
+        }
+      : null,
+    said: [...state.said, reply],
+    history: [...tracked.history.slice(0, -1), { role: "prospect", text: reply }],
   };
-  return {
-    state: next,
-    reply: next.history[next.history.length - 1].text,
-    whisper: sanitizeCoachText(whisperFor(next)),
-  };
+  return { state: next, reply, whisper: hintFor(next), live: true };
 }
