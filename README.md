@@ -29,6 +29,10 @@ npm run dev
 
 Fill in `.env.local` from `.env.example`. Never commit real values.
 
+## Publish on Render
+
+`render.yaml` describes the web service and its Postgres database in Singapore. In Render, choose New > Blueprint, connect this repository, fill in the values it asks for, and deploy. Database changes run before each release, and every push to `main` publishes by itself.
+
 ## Environment Variables
 
 | Variable | Purpose |

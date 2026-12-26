@@ -1,0 +1,36 @@
+# Everything Render needs to run the app. Secrets are typed in on Render, never here.
+databases:
+  - name: call-analyser-db
+    plan: 0.1c-256mb
+    region: singapore
+    diskSizeGB: 1
+    ipAllowList: [] # only the app can reach it
+
+services:
+  - type: web
+    runtime: node
+    name: htsyndicate-call-analyser
+    plan: 0.5c-512mb
+    region: singapore
+    branch: main
+    buildCommand: npm ci --include=dev && npx next build
+    preDeployCommand: node scripts/migrate.mjs
+    startCommand: npm start
+    healthCheckPath: /login
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_VERSION
+        value: 22.24.0
+      - key: DATABASE_URL
+        fromDatabase:
+          name: call-analyser-db
+          property: connectionString
+      # One OpenAI key runs the live prospect, the reviews, and turning recordings into text.
+      - key: OPENAI_API_KEY
+        sync: false
+      # The admin sign-in code for the username suraj. Use something long.
+      - key: CALL_ANALYSER_COACH_ACCESS
+        sync: false
+      # The Delivery Tracker web app address. Client sign-ins are checked against it.
+      - key: DELIVERY_TRACKER_WEBHOOK_URL
+        sync: false

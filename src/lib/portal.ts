@@ -12,6 +12,7 @@ import {
 import { sql } from "./db";
 import { INACTIVE_MESSAGE, json, readCookie } from "./http";
 import { isBlockedStatus, shouldRevokeClientSession } from "./access-status";
+import { isPublished } from "./published";
 import { checkClientAccess, getSetting, setSetting } from "./tracker";
 import {
   ensureTeamSeed,
@@ -56,14 +57,10 @@ const SESSION_HOURS = 12;
 const CHECK_TTL_MS = 5 * 60 * 1000;
 const COACH_EMAILS = new Set(["suraj@salessystembuilder.com", "surajmr134@gmail.com"]);
 
-function published(): boolean {
-  return (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
-}
-
 export function coachAccessCode(): string {
   const fromEnv = process.env.CALL_ANALYSER_COACH_ACCESS?.trim() ?? "";
   if (fromEnv) return fromEnv;
-  if (!published()) return "LOCAL-COACH-PREVIEW";
+  if (!isPublished()) return "LOCAL-COACH-PREVIEW";
   return "";
 }
 
