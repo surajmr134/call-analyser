@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "@/lib/db";
-import { mockTurnWithEngine } from "@/lib/engine/llm";
-import { createMockState, whisperFor } from "@/lib/engine/mock";
+import { engineStatus, mockTurnWithEngine } from "@/lib/engine/llm";
+import { createMockState, hintFor, hydrateState } from "@/lib/engine/mock";
 import { getPersona, publicPersonas } from "@/lib/engine/personas";
 import type { CallType, Difficulty, MockState } from "@/lib/engine/types";
 import { assertSameOrigin, json } from "@/lib/http";
@@ -10,6 +10,11 @@ import { allowRequest } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+/** A full closing call runs 40 to 90 exchanges. */
+const MAX_TURNS = 200;
+const MAX_LINE = 6000;
 
 const CALL_TYPES = new Set(["setting", "closing"]);
 const DIFFICULTIES = new Set(["warmup", "real", "boss"]);
@@ -26,10 +31,10 @@ export async function POST(request: Request) {
   const user = await requirePortal(request);
   if (!isPortalUser(user)) return user;
   if (user.role !== "client" && user.role !== "admin" && user.role !== "coach" && user.role !== "team") {
-    return json({ error: "Sign in to enter the sparring room." }, 403);
+    return json({ error: "Sign in to enter the practice room." }, 403);
   }
-  if (!(await allowRequest(`mock:${user.clientId}`, 80, 60 * 60 * 1000))) {
-    return json({ error: "Sparring limit reached for this hour." }, 429);
+  if (!(await allowRequest(`mock:${user.clientId}`, 500, 60 * 60 * 1000))) {
+    return json({ error: "You've reached the practice limit for this hour." }, 429);
   }
 
   const body = (await request.json().catch(() => null)) as {
@@ -83,7 +88,8 @@ export async function POST(request: Request) {
         },
         opening: created.opening,
         phase: created.state.phase,
-        whisper: whisperFor(created.state),
+        whisper: hintFor(created.state),
+        live: engineStatus().mode === "llm",
       },
       { headers: { "cache-control": "private, no-store" } },
     );
@@ -94,8 +100,8 @@ export async function POST(request: Request) {
   if (!sessionId || text.length < 1) {
     return Response.json({ error: "Say something before the prospect answers." }, { status: 400 });
   }
-  if (text.length > 1200) {
-    return Response.json({ error: "Keep the line shorter. This is a call, not a monologue." }, { status: 400 });
+  if (text.length > MAX_LINE) {
+    return Response.json({ error: "That was too long to send in one go. Break it up." }, { status: 400 });
   }
 
   const rows = await sql<{ state_json: string; status: string }>(
@@ -104,11 +110,11 @@ export async function POST(request: Request) {
   );
   const row = rows[0];
   if (!row || row.status !== "live") {
-    return Response.json({ error: "This sparring session is closed." }, { status: 404 });
+    return Response.json({ error: "This practice call is closed." }, { status: 404 });
   }
-  const state = JSON.parse(row.state_json) as MockState;
-  if (state.turns >= 24) {
-    return Response.json({ error: "This call has gone long enough. End it and take the debrief." }, { status: 400 });
+  const state = hydrateState(JSON.parse(row.state_json) as MockState);
+  if (state.turns >= MAX_TURNS) {
+    return Response.json({ error: "This call has reached its limit. End it to see your review." }, { status: 400 });
   }
 
   const advanced = await mockTurnWithEngine(state, text);
@@ -127,6 +133,7 @@ export async function POST(request: Request) {
       outcome: advanced.state.outcome,
       whisper: advanced.whisper,
       turns: advanced.state.turns,
+      live: advanced.live,
     },
     { headers: { "cache-control": "private, no-store" } },
   );

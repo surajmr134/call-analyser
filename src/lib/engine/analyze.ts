@@ -10,7 +10,7 @@ import type {
   ProspectType,
   StageScore,
   Turn,
-} from "./types";
+} from "./types.ts";
 import { LINES, SIGN_OFF } from "./voice";
 
 const TYPE_LABEL: Record<ProspectType, string> = {

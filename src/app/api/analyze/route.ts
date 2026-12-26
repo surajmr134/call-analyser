@@ -10,6 +10,7 @@ import { estimateAuditMinutes, logPracticeEvent } from "@/lib/telemetry";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const CALL_TYPES = new Set(["setting", "closing"]);
 const PROSPECTS = new Set(["auto", "A", "B", "C", "4"]);

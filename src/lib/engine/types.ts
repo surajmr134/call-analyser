@@ -73,16 +73,23 @@ export type PersonaPublic = {
   age: number;
   city: string;
   role: string;
+  gender: "female" | "male";
   type: ProspectType;
   typeLabel: string;
   summary: string;
-  objections: string[];
-  difficultyHint: string;
+  settingCall: SettingCallNotes;
 };
 
 export type MockMessage = {
   role: "rep" | "prospect";
   text: string;
+};
+
+export type ObjectionKind = "think" | "money" | "partner" | "time" | "trust" | "diy";
+
+export type SettingCallNotes = {
+  when: string;
+  learned: string[];
 };
 
 export type MockState = {
@@ -92,23 +99,17 @@ export type MockState = {
   difficulty: Difficulty;
   niche: string;
   phase: string;
-  openness: number;
+  /** How sure the prospect is that this will work for them, 0 to 100. */
   certainty: number;
-  irritation: number;
   frameHeld: boolean;
-  priorityScore: number | null;
-  identityDeclared: boolean;
-  painLayer: number;
-  futurePaced: boolean;
-  realityChecked: boolean;
-  commitments: number;
+  /** Parts of the conversation the rep has already opened. */
+  covered: string[];
+  /** Every line the prospect has said, so none is ever said twice. */
+  said: string[];
   pitched: boolean;
   priceNamed: boolean;
-  objectionsRaised: string[];
-  isolateHits: number;
-  secondVoiceOut: boolean;
-  reframeLanded: boolean;
-  coolingOff: boolean;
+  objection: { id: string; kind: ObjectionKind; stage: "raised" | "isolated"; pushes: number } | null;
+  resolved: string[];
   outcome: "open" | "yes" | "no" | "think";
   turns: number;
   history: MockMessage[];
