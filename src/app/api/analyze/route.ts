@@ -38,16 +38,18 @@ export async function POST(request: Request) {
   } | null;
 
   const sample = body?.sample === "setting" || body?.sample === "closing" ? SAMPLE_META[body.sample] : null;
-  const transcript = stripCaptionMarkup(sample?.transcript ?? body?.transcript ?? "").slice(0, 40000);
+  const transcript = stripCaptionMarkup(sample?.transcript ?? body?.transcript ?? "").slice(0, 60000);
   const callType = (sample?.callType ?? body?.callType ?? "") as CallType;
   const prospectType = (body?.prospectType ?? "auto") as ProspectChoice;
   const niche = (sample?.niche ?? body?.niche ?? "").slice(0, 80);
 
-  if (!CALL_TYPES.has(callType)) return json({ error: "Choose Setting / Triage Call or Closing Call." }, 400);
+  if (!CALL_TYPES.has(callType)) return json({ error: "Choose whether this was a setting or a closing call." }, 400);
   if (!PROSPECTS.has(prospectType)) return json({ error: "Choose a prospect type, or leave it on auto-detect." }, 400);
   if (transcript.trim().length < 40) return json({ error: "Paste or upload a real transcript before the audit." }, 400);
 
   const result = await analyzeWithEngine({ transcript, callType, niche, prospectType });
+  // The example is only for looking at. It must not change anyone's scores or reach the tracker.
+  if (sample) return json({ id: null, result, transcript, durationMinutes: 0 });
   const durationMinutes =
     typeof body?.durationMinutes === "number" && body.durationMinutes > 0
       ? Math.min(body.durationMinutes, 240)
@@ -58,7 +60,7 @@ export async function POST(request: Request) {
     callType,
     niche,
     prospectType: result.prospectType,
-    title: (body?.title || sample?.title || `${callType === "setting" ? "Setting" : "Closing"} call audit`).slice(0, 120),
+    title: (body?.title || `${callType === "setting" ? "Setting" : "Closing"} call audit`).slice(0, 120),
     transcript,
     result,
     durationMinutes,

@@ -1,5 +1,5 @@
-import { clipQuote, firstRepTurns, parseTranscript, talkRatio } from "./parse";
-import { sanitizeDeep } from "./sanitize";
+import { clipQuote, firstRepTurns, parseTranscript, talkRatio } from "./parse.ts";
+import { sanitizeDeep } from "./sanitize.ts";
 import type {
   ActionStep,
   AnalyzeInput,
@@ -11,7 +11,7 @@ import type {
   StageScore,
   Turn,
 } from "./types.ts";
-import { LINES, SIGN_OFF } from "./voice";
+import { LINES, SIGN_OFF } from "./voice.ts";
 
 const TYPE_LABEL: Record<ProspectType, string> = {
   A: "Type A — Over-Excited",
@@ -23,6 +23,13 @@ const TYPE_LABEL: Record<ProspectType, string> = {
 function has(text: string, pattern: RegExp): boolean {
   return pattern.test(text);
 }
+
+/** Ways a rep looks behind the first answer instead of arguing with it. */
+const ISOLATES =
+  /what (specifically|exactly)|unlimited|two very different|something else|anything else|apart from|really about|holding you back|help me understand|whose responsibility|\btrust\b/i;
+
+/** These sound closed, but C3 asks them on purpose: certainty checks and isolating an objection. */
+const DELIBERATE = /do you (think|feel|believe)|is it (really|more|that|the|because)|are you (ready|okay|genuinely)/i;
 
 function count(text: string, pattern: RegExp): number {
   return (text.match(pattern) ?? []).length;
@@ -192,7 +199,7 @@ function findMoments(turns: Turn[], callType: CallType, rep: string, full: strin
         });
       }
     }
-    if (speaker !== "prospect" && has(text, /^(do you|are you|is it|can you|did you|have you)\b/i) && text.includes("?")) {
+    if (speaker !== "prospect" && has(text, /^(do you|are you|is it|can you|did you|have you)\b/i) && text.includes("?") && !has(text, DELIBERATE) && !moments.some((item) => item.issue.startsWith("Closed question"))) {
       push({
         quote: clipQuote(text),
         speaker: "rep",
@@ -204,7 +211,7 @@ function findMoments(turns: Turn[], callType: CallType, rep: string, full: strin
     if (speaker === "prospect" && has(text, /think about it|talk to my (wife|husband|partner)|send me (a )?proposal|too expensive|next month/i)) {
       const nextRep = turns[turns.indexOf(turn) + 1];
       const handled = nextRep && nextRep.speaker !== "prospect" ? nextRep.text : "";
-      if (!has(handled, /what specifically|unlimited money|two very different|whose responsibility|trust/i)) {
+      if (!has(handled, ISOLATES)) {
         push({
           quote: clipQuote(text),
           speaker: "prospect",
@@ -260,7 +267,7 @@ function findObjections(turns: Turn[], callType: CallType): ObjectionFinding[] {
       const reply = turns.slice(i + 1).find((next) => next.speaker !== "prospect");
       const handled = reply ? clipQuote(reply.text) : "No reply. The objection sat there.";
       const isolated = reply
-        ? /what specifically|unlimited|two very different|trust|responsibility|priority/i.test(reply.text)
+        ? ISOLATES.test(reply.text)
         : false;
       findings.push({
         quote: clipQuote(turn.text),
@@ -460,14 +467,20 @@ function scoreClosing(rep: string, prospect: string, full: string, ratio: { rep:
   });
 
   let identity = 10;
-  if (!has(rep, /average person|rather than|doubling down|what'?s (even )?the reason/i)) identity -= 5;
-  if (!has(rep, /prevented|stopped you|held you back/i)) identity -= 3;
+  const askedReason = has(rep, /average person|rather than|doubling down|what'?s (even )?the reason|why now|what made you/i);
+  const askedPrevented = has(rep, /prevented|stopped you|held you back/i);
+  if (!askedReason) identity -= 5;
+  if (!askedPrevented) identity -= 3;
   stages.push({
     key: "identity",
     label: "Identity Contrast",
     score: Math.max(0, identity),
     max: 10,
-    note: identity < 10 ? "Identity contrast or 'what prevented you' was skipped. The real objection stayed hidden." : "Identity was declared in their words, and the earlier block was mined.",
+    note: !askedReason
+      ? "You never asked why they are doing something about this when most people don't."
+      : !askedPrevented
+        ? "You never asked what prevented them earlier. That answer is usually the real objection."
+        : "Identity was declared in their words, and the earlier block was mined.",
   });
 
   let pain = 15;
@@ -494,14 +507,19 @@ function scoreClosing(rep: string, prospect: string, full: string, ratio: { rep:
   });
 
   let reality = 10;
-  if (!has(rep, /if nothing changes|nothing changes|6 or 12 months|12 months/i)) reality -= 5;
+  const askedNothing = has(rep, /nothing changes|6 or 12 months|12 months/i);
+  if (!askedNothing) reality -= 5;
   if (!has(rep, /okay with|okay continuing|genuinely okay/i)) reality -= 5;
   stages.push({
     key: "reality",
     label: "Era 3 Reality Check",
     score: Math.max(0, reality),
     max: 10,
-    note: reality < 10 ? "Cost of inaction was not locked. Almost nobody says they are okay staying stuck." : "They named where nothing-changes leaves them, and whether they are okay with it.",
+    note: !askedNothing
+      ? "You never asked what happens if nothing changes."
+      : reality < 10
+        ? "You asked what happens if nothing changes, but not whether they are genuinely okay with that. That is the part that makes them decide."
+        : "They named where nothing-changes leaves them, and whether they are okay with it.",
   });
 
   let commit = 10;
@@ -531,8 +549,8 @@ function scoreClosing(rep: string, prospect: string, full: string, ratio: { rep:
   });
 
   let decision = 12;
-  if (!has(rep, /1 to 10|probability|what do you feel|what would you like to do/i)) decision -= 6;
-  if (has(prospect, /not sure|maybe|think|expensive|wife|husband/i) && has(rep, /emi|price|investment|discount/i) && !has(rep, /what specifically|believe this will/i)) {
+  if (!has(rep, /1 to 10|probability|what do you feel|do you (think|feel|believe) (this|it)|what would you like to do/i)) decision -= 6;
+  if (has(prospect, /not sure|maybe|think|expensive|wife|husband/i) && has(rep, /emi|price|investment|discount/i) && !has(rep, ISOLATES) && !has(rep, /believe this will/i)) {
     decision -= 6;
     critical.push("Went to price or a plan while certainty was still open.");
   }
@@ -545,7 +563,7 @@ function scoreClosing(rep: string, prospect: string, full: string, ratio: { rep:
   });
 
   let doors = 10;
-  if (has(prospect, /think about|wife|husband|proposal|expensive/i) && has(rep, /take your time|follow up|send/i)) {
+  if (has(prospect, /think about|wife|husband|proposal|expensive/i) && has(rep, /take your time|follow up|send (you |over )?(the |some |a )?(details|proposal|brochure|information)/i)) {
     doors -= 5;
     critical.push("Accepted a smoke-screen and booked a follow-up without isolating.");
   }
@@ -589,19 +607,17 @@ function rewriteForStage(key: string, callType: CallType): string {
 }
 
 function actionsFor(result: { callType: CallType; stages: StageScore[]; moments: CallMoment[]; prospectType: ProspectType }): ActionStep[] {
-  const weakest = [...result.stages].sort((a, b) => a.score / a.max - b.score / b.max).slice(0, 3);
-  const drills: ActionStep[] = weakest.map((stage, index) => {
-    const moment = result.moments[index];
-    return {
-      title: `Fix ${stage.label} before the next call`,
-      detail: moment
-        ? `${stage.note} Replay this line: "${moment.quote}"`
-        : stage.note,
-      drill: moment
-        ? `Record yourself saying this instead, 10 times: "${moment.rewrite}"`
-        : `On the next call, run the ${stage.label} step before you advance.`,
-    };
-  });
+  const weakest = [...result.stages].sort((a, b) => a.score / a.max - b.score / b.max).filter((stage) => stage.score < stage.max)
+    .slice(0, 3);
+  // Each drill practises the stage it names, so the advice and the line always belong together.
+  const drills: ActionStep[] = weakest.map((stage) => ({
+    title: stage.label,
+    detail: stage.note,
+    drill: `Say this out loud 10 times: "${rewriteForStage(stage.key, result.callType)}"`,
+  }));
+  if (drills.length === 0) {
+    drills.push({ title: "Run it again on a tougher prospect", detail: "Nothing leaked on this call.", drill: "Keep the same pace and hold the silence after the price." });
+  }
   if (result.prospectType === "A") {
     drills[0] = {
       title: "Challenge Type A excitement",

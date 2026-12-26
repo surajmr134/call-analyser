@@ -85,3 +85,13 @@ test("near-identical lines count as repeats, short reactions do not", () => {
   assert.ok(repeatsEarlierLine("I gave myself till March. If it isn't steady, I'll apply for jobs!", said));
   assert.ok(!repeatsEarlierLine("Yes.", said));
 });
+
+test("the review doesn't blame the rep for questions they asked", async () => {
+  const { analyzeCall, transcriptFromTurns } = await import("../src/lib/engine/analyze.ts");
+  const { state } = call("priya", [...CLOSING, ...HANDLE, ...HANDLE, "Great, I'll send the payment link right now."]);
+  const review = analyzeCall({ transcript: transcriptFromTurns(state.history), callType: "closing" });
+  const notes = review.stages.map((stage) => stage.note).join(" ");
+  assert.doesNotMatch(notes, /never asked/);
+  assert.deepEqual(review.criticalFails, []);
+  assert.equal(new Set(review.actions.map((action) => action.drill)).size, review.actions.length);
+});

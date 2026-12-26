@@ -172,9 +172,15 @@ ${input.transcript.slice(0, 60000)}`,
   if (!raw) return fallback;
   const parsed = extractJson(raw);
   if (!isAudit(parsed)) return fallback;
+  // A list the model left out or sent in another shape keeps the rule-based version.
+  const lists = ["prospectSignals", "objections", "actions", "criticalFails"] as const;
+  for (const key of lists) {
+    if (!Array.isArray(parsed[key])) delete (parsed as Partial<AuditResult>)[key];
+  }
   return sanitizeDeep({
     ...fallback,
     ...parsed,
+    talkRatio: fallback.talkRatio,
     engine: "llm",
     callType: input.callType,
     niche: input.niche?.trim() ?? "",

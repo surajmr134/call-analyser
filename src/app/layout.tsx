@@ -1,25 +1,17 @@
-import type { Metadata } from "next";
-import { Cormorant_Garamond, Manrope } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import { Hanken_Grotesk } from "next/font/google";
 import { Shell } from "@/components/Shell";
 import "./globals.css";
 
-const serif = Cormorant_Garamond({
-  subsets: ["latin"],
-  weight: ["500", "600", "700"],
-  variable: "--font-serif",
-});
-
-const sans = Manrope({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-sans",
-});
+const sans = Hanken_Grotesk({ subsets: ["latin"], variable: "--font-sans" });
 
 export const metadata: Metadata = {
-  title: "HTSyndicate Sales Call Analyser",
-  description: "God of Sales call audit and live mock call simulator for HTSyndicate closers.",
+  title: "HTSyndicate Call Analyser",
+  description: "Practise full sales calls with a prospect who behaves like a real one, then see what to fix.",
   icons: { icon: "/favicon.svg" },
 };
+
+export const viewport: Viewport = { themeColor: "#0d0d0f", viewportFit: "cover" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -32,7 +24,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <meta property="og:image:height" content="630" />
         <meta name="twitter:card" content="summary_large_image" />
       </head>
-      <body className={`${serif.variable} ${sans.variable}`}>
+      <body className={sans.variable}>
         <Shell>{children}</Shell>
       </body>
     </html>
